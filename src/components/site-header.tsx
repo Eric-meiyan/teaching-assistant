@@ -25,7 +25,11 @@ const isExternalHref = (href: string) => /^https?:\/\//.test(href);
 
 export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { data: session } = useSession();
+  // `isPending` is true until the session resolves on the client. Without it,
+  // the first paint (SSR + pre-fetch) sees no user and flashes "Get Started"
+  // even to logged-in visitors. Gate the auth action on it so we only commit to
+  // a state once it's actually known.
+  const { data: session, isPending } = useSession();
   const user = session?.user;
 
   return (
@@ -68,7 +72,9 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
         <div className="hidden items-center gap-3 md:flex">
           <LocaleSelector />
           <ThemeToggle />
-          {user ? (
+          {isPending ? (
+            <div className="bg-muted size-9 animate-pulse rounded-full" />
+          ) : user ? (
             <SiteUserMenu
               name={user.name || 'User'}
               email={user.email}
@@ -126,7 +132,9 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
             <LocaleSelector />
             <ThemeToggle />
             <div className="flex-1" />
-            {user ? (
+            {isPending ? (
+              <div className="bg-muted size-9 animate-pulse rounded-full" />
+            ) : user ? (
               <SiteUserMenu
                 name={user.name || 'User'}
                 email={user.email}
