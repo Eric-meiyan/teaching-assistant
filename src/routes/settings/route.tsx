@@ -6,6 +6,7 @@ import {
   Key,
   LayoutDashboard,
   LifeBuoy,
+  MessageSquare,
   Receipt,
   User,
 } from 'lucide-react';
@@ -22,6 +23,14 @@ export const Route = createFileRoute('/settings')({
 function SettingsLayout() {
   const group = m['common.systems.settings']();
   const navItems = [
+    // Entry into the chat product from the dashboard sidebar. Kept in its own
+    // (label-less) group at the top so it reads as the primary surface, above
+    // the settings group.
+    {
+      href: '/chat',
+      label: m['common.systems.chat'](),
+      icon: MessageSquare,
+    },
     {
       href: '/settings',
       label: m['settings.nav.overview'](),

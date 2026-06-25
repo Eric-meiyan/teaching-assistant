@@ -10,6 +10,7 @@ import {
   Copy,
   Download,
   FileText,
+  Home,
   Loader2,
   MessageSquare,
   MoreHorizontal,
@@ -18,12 +19,14 @@ import {
   Plus,
   RefreshCw,
   Send,
+  Settings,
   Square,
   Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 
+import { m } from '@/paraglide/messages.js';
 import { useSession } from '@/core/auth/client';
 import { envConfigs } from '@/config';
 import { apiDelete, apiGet, apiPut } from '@/lib/api-client';
@@ -636,6 +639,19 @@ function ChatPanel() {
   return (
     <AppLayout
       navItems={[]}
+      footerNavItems={[
+        {
+          href: '/settings',
+          label: m['common.systems.settings'](),
+          icon: Settings,
+        },
+        {
+          href: '/',
+          label: m['common.systems.home'](),
+          icon: Home,
+          newTab: true,
+        },
+      ]}
       brand={envConfigs.app_name}
       brandHref="/chat"
       sidebarHeader={

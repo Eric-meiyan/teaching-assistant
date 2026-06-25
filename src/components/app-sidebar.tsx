@@ -70,10 +70,15 @@ export function AppSidebar({
     }
   }
 
-  // The first nav item (dashboard root, e.g. /admin) matches exactly; everything
-  // else matches by path prefix so sub-routes light up their entry.
+  // A "parent" item (one that owns deeper items, e.g. /settings owning
+  // /settings/billing) matches EXACTLY so it doesn't stay lit on sub-routes;
+  // leaf items (e.g. /chat, /settings/billing) match by prefix so their own
+  // sub-routes light up their entry. Position-independent, so a leaf like /chat
+  // can sit at the top of the list without breaking the dashboard root.
+  const isParentHref = (href: string) =>
+    navItems.some((i) => i.href !== href && i.href.startsWith(href + '/'));
   const isActiveHref = (href: string) =>
-    href === navItems[0]?.href
+    isParentHref(href)
       ? pathname === href
       : pathname === href || pathname.startsWith(href + '/');
 
