@@ -12,6 +12,7 @@ import {
   FileImage,
   Files,
   FileText,
+  FolderOpen,
   Home,
   Loader2,
   MessageSquare,
@@ -20,7 +21,7 @@ import {
   Paperclip,
   Pencil,
   Plus,
-  RefreshCw,
+  RotateCcw,
   Send,
   Settings,
   Square,
@@ -169,6 +170,10 @@ function ChatPanel() {
   const [fileError, setFileError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Right-hand files panel collapse state, lifted here so a per-message
+  // "文件" button can force the panel open (see handleOpenFiles).
+  const [filesCollapsed, setFilesCollapsed] = useState(false);
   // Lets "Stop generation" (feature #6) abort the in-flight stream.
   const abortRef = useRef<AbortController | null>(null);
 
@@ -592,27 +597,27 @@ function ChatPanel() {
     setFiles((prev) => prev.filter((f) => f.id !== id));
   }
 
-  // Regenerate (feature #7): re-run the most recent user prompt and replace the
-  // last assistant reply in place. NOTE: FastClaw has no server-side regenerate,
-  // so this is a fresh turn upstream — the old turn stays in stored history and
-  // reappears on reload. (Local view shows only the replacement.)
-  function handleRegenerate() {
+  // Resend / 回填 (mirrors FastClaw's user-message action): drop this message's
+  // text back into the composer so the user can tweak and re-send it. It does
+  // NOT auto-send — and it overwrites any current draft, matching native chat.
+  function handleResend(text: string) {
     if (sending) return;
-    let lastUserText: string | undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') {
-        lastUserText = messages[i].content;
-        break;
+    setInput(text);
+    // Focus + move the caret to the end on the next frame (after the value
+    // settles), so the user can immediately keep typing.
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
       }
-    }
-    if (!lastUserText) return;
-
-    // Drop the trailing assistant reply; runTurn streams a new one in its place.
-    setMessages((prev) => {
-      const idx = prev.map((m) => m.role).lastIndexOf('assistant');
-      return idx === -1 ? prev : prev.slice(0, idx);
     });
-    void runTurn(lastUserText, { includeUserBubble: false });
+  }
+
+  // Open the right-hand files panel (used by the per-assistant-message "文件"
+  // button). The panel shows files produced across the whole conversation.
+  function handleOpenFiles() {
+    setFilesCollapsed(false);
   }
 
   function handleStop() {
@@ -629,15 +634,7 @@ function ChatPanel() {
 
   const isEmpty = messages.length === 0;
   const historyLoading = !!convId && historyQuery.isLoading && isEmpty;
-
-  // The last assistant message is the only one that offers "Regenerate".
-  let lastAssistantId: string | undefined;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'assistant') {
-      lastAssistantId = messages[i].id;
-      break;
-    }
-  }
+  const hasProducedFiles = producedFiles.length > 0;
 
   return (
     <AppLayout
@@ -683,6 +680,8 @@ function ChatPanel() {
           loading={filesQuery.isLoading}
           agentId={agentId}
           convId={convId}
+          collapsed={filesCollapsed}
+          onCollapsedChange={setFilesCollapsed}
         />
       }
     >
@@ -710,8 +709,9 @@ function ChatPanel() {
                     key={msg.id}
                     message={msg}
                     pending={sending}
-                    canRegenerate={msg.id === lastAssistantId && !sending}
-                    onRegenerate={handleRegenerate}
+                    onResend={handleResend}
+                    hasFiles={hasProducedFiles}
+                    onOpenFiles={handleOpenFiles}
                   />
                 ))}
               </div>
@@ -751,6 +751,7 @@ function ChatPanel() {
             )}
 
             <Textarea
+              ref={textareaRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
@@ -1113,13 +1114,17 @@ function FilesPanel({
   loading,
   agentId,
   convId,
+  collapsed,
+  onCollapsedChange,
 }: {
   files: ProducedFile[];
   loading: boolean;
   agentId?: string;
   convId?: string;
+  collapsed: boolean;
+  onCollapsedChange: (v: boolean) => void;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const setCollapsed = onCollapsedChange;
   const [preview, setPreview] = useState<ProducedFile | null>(null);
 
   // Nothing produced yet (or no active conversation) → render nothing at all.
@@ -1383,18 +1388,24 @@ function TextPreview({
 function MessageRow({
   message,
   pending,
-  canRegenerate,
-  onRegenerate,
+  onResend,
+  hasFiles,
+  onOpenFiles,
 }: {
   message: ChatMessage;
   pending: boolean;
-  canRegenerate: boolean;
-  onRegenerate: () => void;
+  // Refill the composer with this message's text (user-message action).
+  onResend: (text: string) => void;
+  // Whether the conversation has produced any downloadable files.
+  hasFiles: boolean;
+  // Open the right-hand files panel (assistant-message action).
+  onOpenFiles: () => void;
 }) {
   const isUser = message.role === 'user';
   const parts = !isUser ? message.parts : undefined;
   const hasParts = !!parts && parts.length > 0;
-  // Spinner only while the assistant turn is truly empty (no text, no tool yet).
+  // 3-dot indicator only while the assistant turn is truly empty (no text, no
+  // tool yet).
   const isStreaming =
     !isUser && pending && !hasParts && message.content.length === 0;
 
@@ -1432,33 +1443,31 @@ function MessageRow({
               )}
             </div>
           ) : isStreaming ? (
-            <Loader2 className="text-muted-foreground size-4 animate-spin" />
-          ) : hasParts ? (
-            <div className="space-y-2">
-              {parts!.map((part, i) =>
-                part.type === 'tool' ? (
-                  <ToolCard key={part.id} part={part} />
-                ) : part.type === 'thinking' ? (
-                  part.text ? (
-                    <ThinkingCard
-                      key={i}
-                      text={part.text}
-                      streaming={pending}
-                    />
-                  ) : null
-                ) : part.text ? (
-                  <ChatMarkdown key={i} content={part.text} />
-                ) : null
-              )}
+            <div className="flex items-center gap-1 py-1">
+              <span
+                className="typing-dot bg-muted-foreground/60 inline-block size-2 rounded-full"
+                style={{ animationDelay: '0ms' }}
+              />
+              <span
+                className="typing-dot bg-muted-foreground/60 inline-block size-2 rounded-full"
+                style={{ animationDelay: '200ms' }}
+              />
+              <span
+                className="typing-dot bg-muted-foreground/60 inline-block size-2 rounded-full"
+                style={{ animationDelay: '400ms' }}
+              />
             </div>
+          ) : hasParts ? (
+            <div className="space-y-2">{renderParts(parts!, pending)}</div>
           ) : (
             <ChatMarkdown content={message.content} />
           )}
         </div>
 
-        {/* Action row: copy (feature #5) + regenerate + timestamp (feature #8).
-            All three reveal together on hover once the text is settled; the
-            timestamp keeps a title= with the full date for discoverability. */}
+        {/* Action row (mirrors FastClaw native chat). Reveals on hover.
+            user      → copy · resend(回填) · time
+            assistant → copy · files · time
+            Timestamp keeps a title= with the full date for discoverability. */}
         {!isStreaming && (message.content.length > 0 || message.createdAt) && (
           <div
             className={cn(
@@ -1469,20 +1478,39 @@ function MessageRow({
             {message.content.length > 0 && (
               <CopyButton text={message.content} />
             )}
-            {canRegenerate && (
-              <button
-                type="button"
-                onClick={onRegenerate}
-                aria-label="Regenerate response"
-                className={cn(
-                  'text-muted-foreground hover:text-foreground inline-flex items-center gap-1',
-                  'rounded px-1 py-0.5 text-xs transition-opacity',
-                  'opacity-0 group-hover/msg:opacity-100 focus-visible:opacity-100'
-                )}
-              >
-                <RefreshCw className="size-3" />
-                Regenerate
-              </button>
+            {isUser ? (
+              message.content.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onResend(message.content)}
+                  aria-label="Resend (refills the composer)"
+                  title="重新发送（回填到输入框）"
+                  className={cn(
+                    'text-muted-foreground hover:text-foreground inline-flex items-center gap-1',
+                    'rounded px-1 py-0.5 text-xs transition-opacity',
+                    'opacity-0 group-hover/msg:opacity-100 focus-visible:opacity-100'
+                  )}
+                >
+                  <RotateCcw className="size-3" />
+                </button>
+              )
+            ) : (
+              hasFiles && (
+                <button
+                  type="button"
+                  onClick={onOpenFiles}
+                  aria-label="View produced files"
+                  title="查看本次对话产出的文件"
+                  className={cn(
+                    'text-muted-foreground hover:text-foreground inline-flex items-center gap-1',
+                    'rounded px-1 py-0.5 text-xs transition-opacity',
+                    'opacity-0 group-hover/msg:opacity-100 focus-visible:opacity-100'
+                  )}
+                >
+                  <FolderOpen className="size-3" />
+                  文件
+                </button>
+              )
             )}
             {message.createdAt != null && (
               <span
@@ -1539,6 +1567,82 @@ function ThinkingCard({
           <div className="text-muted-foreground text-xs leading-6 whitespace-pre-wrap">
             {text}
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Render an assistant turn's ordered parts (feature #12/#13). Runs of
+// *consecutive* tool invocations are bundled into one collapsible header
+// (mirrors FastClaw's tool-round bundling) so a long ReAct turn doesn't
+// explode into a wall of cards; text/thinking parts break a run.
+function renderParts(parts: MessagePart[], pending: boolean): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.type === 'tool') {
+      const run: ToolPart[] = [part];
+      while (i + 1 < parts.length && parts[i + 1].type === 'tool') {
+        run.push(parts[i + 1] as ToolPart);
+        i++;
+      }
+      out.push(
+        run.length === 1 ? (
+          <ToolCard key={run[0].id} part={run[0]} />
+        ) : (
+          <ToolGroupCard key={`tg-${run[0].id}`} parts={run} />
+        )
+      );
+    } else if (part.type === 'thinking') {
+      if (part.text)
+        out.push(
+          <ThinkingCard key={`p-${i}`} text={part.text} streaming={pending} />
+        );
+    } else if (part.text) {
+      out.push(<ChatMarkdown key={`p-${i}`} content={part.text} />);
+    }
+  }
+  return out;
+}
+
+// Several consecutive tool calls in one ReAct round, folded behind a single
+// header. Collapsed by default; expanding reveals each tool's own ToolCard.
+function ToolGroupCard({ parts }: { parts: ToolPart[] }) {
+  const [open, setOpen] = useState(false);
+  const running = parts.some((p) => p.status === 'running');
+  const doneCount = parts.filter((p) => p.status === 'done').length;
+
+  return (
+    <div className="bg-background/60 rounded-lg border text-sm">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="hover:bg-muted/50 flex w-full items-center gap-2 px-3 py-2 text-left"
+      >
+        {running ? (
+          <Loader2 className="text-muted-foreground size-3.5 shrink-0 animate-spin" />
+        ) : (
+          <Check className="size-3.5 shrink-0 text-emerald-500" />
+        )}
+        <Wrench className="text-muted-foreground size-3.5 shrink-0" />
+        <span className="text-xs">
+          {running
+            ? `调用工具中…（${doneCount}/${parts.length}）`
+            : `调用了 ${parts.length} 个工具`}
+        </span>
+        <ChevronRight
+          className={cn(
+            'text-muted-foreground ml-auto size-3.5 shrink-0 transition-transform',
+            open && 'rotate-90'
+          )}
+        />
+      </button>
+      {open && (
+        <div className="space-y-2 border-t px-3 py-2">
+          {parts.map((p) => (
+            <ToolCard key={p.id} part={p} />
+          ))}
         </div>
       )}
     </div>

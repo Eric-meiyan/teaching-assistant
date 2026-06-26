@@ -205,10 +205,28 @@
       transform: translate3d(4%, 6%, 0) scale(1.08);
     }
   }
+  /* Three-dot "typing" indicator while the assistant turn is still empty
+     (mirrors FastClaw's native chat waiting animation). */
+  @keyframes typing-dot {
+    0%,
+    100% {
+      opacity: 0.3;
+      transform: translateY(0);
+    }
+    50% {
+      opacity: 1;
+      transform: translateY(-3px);
+    }
+  }
+  .typing-dot {
+    animation: typing-dot 1.4s ease-in-out infinite;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .animate-drift-a,
     .animate-drift-b,
-    .animate-drift-c {
+    .animate-drift-c,
+    .typing-dot {
       animation: none !important;
     }
   }
