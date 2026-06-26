@@ -212,10 +212,27 @@ async function POST({ request }: { request: Request }) {
       const encoder = new TextEncoder();
       let buffer = '';
       let sawDone = false;
+      let closed = false;
       const emit = (e: ChatEvent) => {
         if (e.kind === 'done') sawDone = true;
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(e)}\n\n`));
       };
+
+      // Heartbeat: PPT/file turns spend 10–15s inside silent tool calls
+      // (soffice/pdftoppm/pip) during which FastClaw emits no tokens, so this
+      // proxy would otherwise send zero bytes for that whole gap — long enough
+      // for the edge to treat the connection as idle and tear it down right as
+      // the final answer is about to stream (observed: "context canceled" at
+      // turn end). A bare SSE comment frame keeps bytes flowing; the client's
+      // readChatEventStream ignores any line that isn't `data:`, so it's inert.
+      const ping = setInterval(() => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`: ping\n\n`));
+        } catch {
+          // controller already closed between the guard and here — ignore.
+        }
+      }, 15_000);
 
       try {
         while (true) {
@@ -250,6 +267,8 @@ async function POST({ request }: { request: Request }) {
           message: err instanceof Error ? err.message : String(err),
         });
       } finally {
+        closed = true;
+        clearInterval(ping);
         controller.close();
       }
     },
