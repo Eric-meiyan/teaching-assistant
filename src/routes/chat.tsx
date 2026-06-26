@@ -9,11 +9,14 @@ import {
   ChevronsUpDown,
   Copy,
   Download,
+  FileImage,
+  Files,
   FileText,
   Home,
   Loader2,
   MessageSquare,
   MoreHorizontal,
+  PanelRightClose,
   Paperclip,
   Pencil,
   Plus,
@@ -26,15 +29,15 @@ import {
   X,
 } from 'lucide-react';
 
-import { m } from '@/paraglide/messages.js';
 import { useSession } from '@/core/auth/client';
 import { envConfigs } from '@/config';
 import { apiDelete, apiGet, apiPut } from '@/lib/api-client';
 import { readChatEventStream } from '@/lib/chat-events';
 import { cn } from '@/lib/utils';
+import { m } from '@/paraglide/messages.js';
 import { AppLayout } from '@/components/app-layout';
 import { ChatMarkdown } from '@/components/chat-markdown';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -672,10 +675,14 @@ function ChatPanel() {
           onSelect={handleSelect}
           onRename={openRename}
           onDelete={setDeleteTarget}
+        />
+      }
+      rightPanel={
+        <FilesPanel
           files={producedFiles}
-          filesLoading={filesQuery.isLoading}
-          downloadAgentId={agentId}
-          downloadConvId={convId}
+          loading={filesQuery.isLoading}
+          agentId={agentId}
+          convId={convId}
         />
       }
     >
@@ -934,10 +941,6 @@ function ChatSidebar({
   onSelect,
   onRename,
   onDelete,
-  files,
-  filesLoading,
-  downloadAgentId,
-  downloadConvId,
 }: {
   conversations: Conversation[];
   activeConvId?: string;
@@ -947,10 +950,6 @@ function ChatSidebar({
   onSelect: (convId: string) => void;
   onRename: (conv: Conversation) => void;
   onDelete: (conv: Conversation) => void;
-  files: ProducedFile[];
-  filesLoading: boolean;
-  downloadAgentId?: string;
-  downloadConvId?: string;
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1026,53 +1025,357 @@ function ChatSidebar({
           </ul>
         )}
       </div>
+    </div>
+  );
+}
 
-      {/* 文件 — artifacts the agent produced in the active conversation. Each
-          row is a plain download link (the browser sends the session cookie,
-          so the server-side proxy authenticates and streams the bytes). */}
-      {downloadConvId &&
-        downloadAgentId &&
-        (files.length > 0 || filesLoading) && (
-          <div className="border-border/60 mt-auto border-t px-2 pt-2 pb-2">
-            <div className="text-muted-foreground flex items-center justify-between px-2 pb-1 text-xs font-medium">
-              <span>文件{files.length > 0 ? ` (${files.length})` : ''}</span>
-              {files.length > 1 && (
-                <a
-                  href={`/api/chat/download?convId=${encodeURIComponent(downloadConvId)}&agentId=${encodeURIComponent(downloadAgentId)}&all=1`}
-                  className="hover:text-foreground inline-flex items-center gap-1"
-                  title="打包下载全部"
-                >
-                  <Download className="size-3" />
-                  全部
-                </a>
-              )}
+// ── 右侧文件面板 (feature: 文件查看区) ───────────────────────────────────────
+// Artifacts the agent produced in the active conversation. Moved out of the
+// left sidebar's footer into its own collapsible RIGHT rail (mirrors the left
+// sidebar's collapse UX). Collapsed → a narrow rail with a file icon + count
+// badge to reopen; expanded → the list with click-to-preview (image / pdf /
+// text inline via the download endpoint's `inline=1` mode) + per-file download.
+// Office files (pptx/docx/xlsx) and binaries aren't browser-renderable, so they
+// fall through to download-only. Desktop only — on mobile the panel is hidden
+// to keep the chat column full-width (the left sidebar is already a drawer).
+const PREVIEW_IMAGE_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'svg',
+  'bmp',
+  'avif',
+  'ico',
+]);
+const PREVIEW_TEXT_EXTS = new Set([
+  'txt',
+  'md',
+  'markdown',
+  'json',
+  'csv',
+  'tsv',
+  'log',
+  'yaml',
+  'yml',
+  'xml',
+  'html',
+  'htm',
+  'css',
+  'js',
+  'mjs',
+  'cjs',
+  'ts',
+  'tsx',
+  'jsx',
+  'py',
+  'go',
+  'rs',
+  'java',
+  'c',
+  'cc',
+  'cpp',
+  'h',
+  'hpp',
+  'sh',
+  'bash',
+  'sql',
+  'toml',
+  'ini',
+  'conf',
+  'env',
+  'rb',
+  'php',
+  'kt',
+  'swift',
+  'r',
+  'lua',
+  'pl',
+]);
+
+function fileExt(name: string): string {
+  const i = name.lastIndexOf('.');
+  return i >= 0 ? name.slice(i + 1).toLowerCase() : '';
+}
+
+type PreviewKind = 'image' | 'pdf' | 'text' | 'none';
+function previewKind(name: string): PreviewKind {
+  const ext = fileExt(name);
+  if (PREVIEW_IMAGE_EXTS.has(ext)) return 'image';
+  if (ext === 'pdf') return 'pdf';
+  if (PREVIEW_TEXT_EXTS.has(ext)) return 'text';
+  return 'none';
+}
+
+function FilesPanel({
+  files,
+  loading,
+  agentId,
+  convId,
+}: {
+  files: ProducedFile[];
+  loading: boolean;
+  agentId?: string;
+  convId?: string;
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [preview, setPreview] = useState<ProducedFile | null>(null);
+
+  // Nothing produced yet (or no active conversation) → render nothing at all.
+  if (!agentId || !convId || (files.length === 0 && !loading)) return null;
+
+  const dl = (name: string, inline = false) =>
+    `/api/chat/download?convId=${encodeURIComponent(convId)}&agentId=${encodeURIComponent(agentId)}&name=${encodeURIComponent(name)}${inline ? '&inline=1' : ''}`;
+  const dlAll = `/api/chat/download?convId=${encodeURIComponent(convId)}&agentId=${encodeURIComponent(agentId)}&all=1`;
+
+  // Collapsed → narrow rail with a reopen button (desktop only). Full inset
+  // height; the button sits in an h-14 band so it lines up with the top bar.
+  if (collapsed) {
+    return (
+      <div className="border-border/60 hidden h-full w-12 shrink-0 flex-col items-center border-l md:flex">
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="text-muted-foreground hover:bg-accent hover:text-accent-foreground relative mt-[13px] flex size-9 items-center justify-center rounded-md"
+          title="展开文件面板"
+          aria-label="展开文件面板"
+        >
+          <Files className="size-5" />
+          {files.length > 0 && (
+            <span className="bg-primary text-primary-foreground absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-4">
+              {files.length}
+            </span>
+          )}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <aside className="border-border/60 hidden h-full w-72 shrink-0 flex-col border-l md:flex">
+        {/* h-14 + border-b mirrors the layout's top header so the two top bars
+            sit at the same height (no floating top edge). */}
+        <div className="flex h-14 shrink-0 items-center justify-between border-b px-3">
+          <span className="text-sm font-medium">
+            文件{files.length > 0 ? ` (${files.length})` : ''}
+          </span>
+          <div className="flex items-center gap-1">
+            {files.length > 1 && (
+              <a
+                href={dlAll}
+                className="text-muted-foreground hover:bg-accent hover:text-foreground inline-flex size-7 items-center justify-center rounded-md"
+                title="打包下载全部"
+                aria-label="打包下载全部"
+              >
+                <Download className="size-4" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="text-muted-foreground hover:bg-accent hover:text-foreground inline-flex size-7 items-center justify-center rounded-md"
+              title="收起文件面板"
+              aria-label="收起文件面板"
+            >
+              <PanelRightClose className="size-4" />
+            </button>
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+          {loading && files.length === 0 ? (
+            <div className="flex justify-center py-6">
+              <Loader2 className="text-muted-foreground size-4 animate-spin" />
             </div>
-            {filesLoading && files.length === 0 ? (
-              <div className="flex justify-center py-3">
-                <Loader2 className="text-muted-foreground size-4 animate-spin" />
-              </div>
-            ) : (
-              <ul className="max-h-48 space-y-0.5 overflow-y-auto">
-                {files.map((f) => (
-                  <li key={f.name}>
-                    <a
-                      href={`/api/chat/download?convId=${encodeURIComponent(downloadConvId)}&agentId=${encodeURIComponent(downloadAgentId)}&name=${encodeURIComponent(f.name)}`}
-                      className="hover:bg-accent hover:text-accent-foreground group/file flex items-center gap-2 rounded-md px-2 py-1.5 text-sm"
-                      title={`${f.name} · ${formatFileSize(f.size)}`}
+          ) : files.length === 0 ? (
+            <p className="text-muted-foreground px-2 py-6 text-center text-xs">
+              本次对话还没有产出文件。
+            </p>
+          ) : (
+            <ul className="space-y-0.5">
+              {files.map((f) => {
+                const canPreview = previewKind(f.name) !== 'none';
+                const isImage = previewKind(f.name) === 'image';
+                return (
+                  <li key={f.name} className="group/file relative">
+                    <button
+                      type="button"
+                      onClick={() => canPreview && setPreview(f)}
+                      className={cn(
+                        'flex w-full items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-sm',
+                        canPreview
+                          ? 'hover:bg-accent hover:text-accent-foreground cursor-pointer'
+                          : 'cursor-default'
+                      )}
+                      title={
+                        canPreview
+                          ? `预览 ${f.name}`
+                          : `${f.name}（此类型不支持预览，可下载）`
+                      }
                     >
-                      <FileText className="size-4 shrink-0 opacity-70" />
+                      {isImage ? (
+                        <FileImage className="size-4 shrink-0 opacity-70" />
+                      ) : (
+                        <FileText className="size-4 shrink-0 opacity-70" />
+                      )}
                       <span className="min-w-0 flex-1 truncate">{f.name}</span>
                       <span className="text-muted-foreground shrink-0 text-[10px]">
                         {formatFileSize(f.size)}
                       </span>
-                      <Download className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover/file:opacity-70" />
+                    </button>
+                    <a
+                      href={dl(f.name)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-muted-foreground hover:bg-background/80 hover:text-foreground absolute top-1 right-1 flex size-6 items-center justify-center rounded-md opacity-0 transition-opacity group-hover/file:opacity-100"
+                      title="下载"
+                      aria-label={`下载 ${f.name}`}
+                    >
+                      <Download className="size-3.5" />
                     </a>
                   </li>
-                ))}
-              </ul>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </aside>
+
+      <FilePreviewDialog
+        file={preview}
+        previewUrl={preview ? dl(preview.name, true) : ''}
+        downloadUrl={preview ? dl(preview.name) : ''}
+        onClose={() => setPreview(null)}
+      />
+    </>
+  );
+}
+
+// Modal preview for one produced file. Image → <img>, PDF → <iframe> (both via
+// the inline-serving download endpoint), text/code → fetched + rendered (md
+// formatted, everything else as monospace). Unknown types show download-only.
+function FilePreviewDialog({
+  file,
+  previewUrl,
+  downloadUrl,
+  onClose,
+}: {
+  file: ProducedFile | null;
+  previewUrl: string;
+  downloadUrl: string;
+  onClose: () => void;
+}) {
+  const kind = file ? previewKind(file.name) : 'none';
+  return (
+    <Dialog open={!!file} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle className="truncate pr-8">{file?.name}</DialogTitle>
+          <DialogDescription>
+            {file ? formatFileSize(file.size) : ''}
+          </DialogDescription>
+        </DialogHeader>
+        {file && (
+          <div className="min-h-[160px]">
+            {kind === 'image' ? (
+              <img
+                src={previewUrl}
+                alt={file.name}
+                className="mx-auto max-h-[70vh] w-auto rounded-md object-contain"
+              />
+            ) : kind === 'pdf' ? (
+              <iframe
+                src={previewUrl}
+                title={file.name}
+                className="h-[70vh] w-full rounded-md border"
+              />
+            ) : kind === 'text' ? (
+              <TextPreview url={previewUrl} name={file.name} size={file.size} />
+            ) : (
+              <p className="text-muted-foreground py-10 text-center text-sm">
+                此类型暂不支持在线预览，请下载后查看。
+              </p>
             )}
           </div>
         )}
+        <DialogFooter>
+          <a
+            href={downloadUrl}
+            className={cn(buttonVariants({ variant: 'outline' }), 'gap-2')}
+          >
+            <Download className="size-4" />
+            下载
+          </a>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Fetches a text artifact and renders it. Caps at 1 MB (bigger → download
+// hint) and trims the rendered slice so a huge log can't freeze the dialog.
+function TextPreview({
+  url,
+  name,
+  size,
+}: {
+  url: string;
+  name: string;
+  size: number;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const MAX_BYTES = 1_000_000;
+
+  useEffect(() => {
+    if (size > MAX_BYTES) {
+      setError('文件较大，建议下载后查看。');
+      return;
+    }
+    let cancelled = false;
+    setText(null);
+    setError(null);
+    fetch(url, { credentials: 'same-origin' })
+      .then((r) =>
+        r.ok ? r.text() : Promise.reject(new Error(String(r.status)))
+      )
+      .then((t) => {
+        if (!cancelled) setText(t.slice(0, 200_000));
+      })
+      .catch(() => {
+        if (!cancelled) setError('加载失败，请改用下载。');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, size]);
+
+  if (error) {
+    return (
+      <p className="text-muted-foreground py-10 text-center text-sm">{error}</p>
+    );
+  }
+  if (text === null) {
+    return (
+      <div className="flex justify-center py-10">
+        <Loader2 className="text-muted-foreground size-4 animate-spin" />
+      </div>
+    );
+  }
+
+  const ext = fileExt(name);
+  const isMarkdown = ext === 'md' || ext === 'markdown';
+  return (
+    <div className="bg-muted/30 max-h-[70vh] overflow-auto rounded-md border">
+      {isMarkdown ? (
+        <div className="p-4">
+          <ChatMarkdown content={text} />
+        </div>
+      ) : (
+        <pre className="p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+          {text}
+        </pre>
+      )}
     </div>
   );
 }
@@ -1096,7 +1399,9 @@ function MessageRow({
     !isUser && pending && !hasParts && message.content.length === 0;
 
   return (
-    <div className={cn('group/msg flex', isUser ? 'justify-end' : 'justify-start')}>
+    <div
+      className={cn('group/msg flex', isUser ? 'justify-end' : 'justify-start')}
+    >
       <div
         className={cn(
           'flex min-w-0 flex-col gap-1',
@@ -1151,8 +1456,9 @@ function MessageRow({
           )}
         </div>
 
-        {/* Action row: copy (feature #5) + timestamp (feature #8). Copy shows
-            on hover once text is settled; the time renders for live messages. */}
+        {/* Action row: copy (feature #5) + regenerate + timestamp (feature #8).
+            All three reveal together on hover once the text is settled; the
+            timestamp keeps a title= with the full date for discoverability. */}
         {!isStreaming && (message.content.length > 0 || message.createdAt) && (
           <div
             className={cn(
@@ -1179,7 +1485,13 @@ function MessageRow({
               </button>
             )}
             {message.createdAt != null && (
-              <span className="text-muted-foreground text-[11px]">
+              <span
+                title={new Date(message.createdAt).toLocaleString()}
+                className={cn(
+                  'text-muted-foreground text-[11px] transition-opacity',
+                  'opacity-0 group-hover/msg:opacity-100'
+                )}
+              >
                 {formatTime(message.createdAt)}
               </span>
             )}

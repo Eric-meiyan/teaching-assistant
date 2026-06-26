@@ -29,6 +29,7 @@ export function AppLayout({
   unauthorizedRedirect = '/settings',
   sidebarHeader,
   sidebarContent,
+  rightPanel,
 }: {
   children: React.ReactNode;
   navItems: NavItem[];
@@ -44,6 +45,10 @@ export function AppLayout({
   sidebarHeader?: React.ReactNode;
   /** Custom sidebar body (e.g. conversation list), replaces the nav groups. */
   sidebarContent?: React.ReactNode;
+  /** Optional full-height panel pinned to the right of the content (e.g. the
+   *  chat file panel). Rendered as a sibling of the header+main column so its
+   *  top aligns with the sidebar/top-bar instead of floating below the header. */
+  rightPanel?: React.ReactNode;
 }) {
   const { data: session, isPending } = useSession();
   const router = useRouter();
@@ -159,17 +164,24 @@ export function AppLayout({
       {/* min-w-0: let the inset shrink below its content's min-content width —
           otherwise wide tables stretch the page and force horizontal scroll
           instead of scrolling inside their own overflow-x-auto wrappers */}
-      <SidebarInset className="min-w-0">
-        <header className="flex h-14 shrink-0 items-center gap-2">
-          <div className="flex items-center gap-2 px-4">
-            <SidebarTrigger className="-ml-1" />
-          </div>
-          <div className="flex-1" />
-          {headerExtra && (
-            <div className="flex items-center gap-1 px-4">{headerExtra}</div>
-          )}
-        </header>
-        <main className="flex-1 overflow-auto">{children}</main>
+      {/* When a rightPanel is present, the inset becomes a row: the header+main
+          column on the left, the full-height panel on the right (so the panel's
+          top aligns with the sidebar/top-bar, not the content below the header).
+          Without a panel, header+main fill the inset as before. */}
+      <SidebarInset className="min-w-0 flex-row">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-14 shrink-0 items-center gap-2">
+            <div className="flex items-center gap-2 px-4">
+              <SidebarTrigger className="-ml-1" />
+            </div>
+            <div className="flex-1" />
+            {headerExtra && (
+              <div className="flex items-center gap-1 px-4">{headerExtra}</div>
+            )}
+          </header>
+          <main className="flex-1 overflow-auto">{children}</main>
+        </div>
+        {rightPanel}
       </SidebarInset>
     </SidebarProvider>
   );

@@ -31,9 +31,50 @@ function isSafeRelName(name: string): boolean {
 
 // RFC 5987 — keep ASCII filename for legacy clients, attach UTF-8 form so CJK
 // names (e.g. 第1章.pdf) download with the right filename instead of mojibake.
-function contentDisposition(filename: string): string {
+// `disposition` is `attachment` (force download) or `inline` (render in-browser,
+// used by the right-side file-preview panel).
+function contentDisposition(
+  filename: string,
+  disposition: 'attachment' | 'inline'
+): string {
   const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+// Map a filename extension to a render-friendly MIME type. FastClaw's file API
+// often streams artifacts as `application/octet-stream`; for inline preview an
+// <img>/<iframe> needs the real type (esp. PDFs), so we infer it from the name
+// when the upstream type is missing or generic. Attachment downloads don't care.
+const MIME_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  ico: 'image/x-icon',
+  pdf: 'application/pdf',
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/plain; charset=utf-8',
+  markdown: 'text/plain; charset=utf-8',
+  csv: 'text/plain; charset=utf-8',
+  tsv: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+};
+
+function inlineContentType(name: string, upstream: string | null): string {
+  const i = name.lastIndexOf('.');
+  const ext = i >= 0 ? name.slice(i + 1).toLowerCase() : '';
+  const guessed = MIME_BY_EXT[ext];
+  // Prefer a concrete guess over a generic/empty upstream type so the browser
+  // renders it; otherwise keep whatever upstream said.
+  if (guessed && (!upstream || upstream === 'application/octet-stream')) {
+    return guessed;
+  }
+  return upstream || guessed || 'application/octet-stream';
 }
 
 async function GET({ request }: { request: Request }) {
@@ -58,6 +99,9 @@ async function GET({ request }: { request: Request }) {
 
   const key = sessionKey(session.user.id, convId);
   const all = url.searchParams.get('all') === '1';
+  // `inline=1` → render in the browser (preview panel) instead of downloading.
+  // Never honored for the zip (`all`) path — a zip is always an attachment.
+  const inline = !all && url.searchParams.get('inline') === '1';
 
   let upstreamPath: string;
   let downloadName: string;
@@ -85,16 +129,25 @@ async function GET({ request }: { request: Request }) {
     return respErr(`Download failed (${upstream.status})`);
   }
 
-  // Stream the bytes straight through; force a download with the right name.
+  // Stream the bytes straight through; inline → render in-browser, else force a
+  // download. Inline needs a concrete content-type (PDF/image) inferred from the
+  // name when upstream is generic; downloads keep whatever upstream said.
   const headers = new Headers();
   headers.set(
     'Content-Type',
-    upstream.headers.get('Content-Type') || 'application/octet-stream'
+    inline
+      ? inlineContentType(downloadName, upstream.headers.get('Content-Type'))
+      : upstream.headers.get('Content-Type') || 'application/octet-stream'
   );
   const len = upstream.headers.get('Content-Length');
   if (len) headers.set('Content-Length', len);
-  headers.set('Content-Disposition', contentDisposition(downloadName));
-  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set(
+    'Content-Disposition',
+    contentDisposition(downloadName, inline ? 'inline' : 'attachment')
+  );
+  // nosniff is safe for downloads; for inline we set the type explicitly above,
+  // so omit it there to avoid a stale generic upstream type blocking the render.
+  if (!inline) headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Cache-Control', 'private, no-store');
 
   return new Response(upstream.body, { status: 200, headers });
