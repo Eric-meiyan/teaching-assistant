@@ -34,9 +34,12 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
 
   return (
     <header className="bg-background/80 sticky top-0 z-50 w-full backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+      {/* Desktop: 3-column grid with equal side tracks so the nav sits at the
+          true center regardless of how wide the brand / actions are. Mobile
+          stays a simple brand ↔ toggle flex row. */}
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr]">
         {/* Brand */}
-        <Link href="/" className="flex items-center">
+        <Link href="/" className="flex items-center md:justify-self-start">
           <span className="font-serif text-lg italic">
             {envConfigs.app_name}
           </span>
@@ -69,7 +72,7 @@ export function SiteHeader({ navLinks }: { navLinks?: NavLink[] }) {
         </nav>
 
         {/* Desktop actions */}
-        <div className="hidden items-center gap-3 md:flex">
+        <div className="hidden items-center gap-3 md:flex md:justify-self-end">
           <LocaleSelector />
           <ThemeToggle />
           {isPending ? (
